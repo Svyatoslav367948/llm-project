@@ -66,16 +66,19 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
 
     facts: list[str] = []
     sources: set[str] = set()
+    included_replacements: set[tuple[str, str]] = set()
     length = 0
     for source, target in sorted(selected):
         edge = graph.edges[source, target]
         fact = f"{graph.nodes[source]['name']} -{edge['type']}-> {graph.nodes[target]['name']}"
         numbered = f"{len(facts) + 1}. {fact}"
-        if length + len(numbered) + (1 if facts else 0) > 8000:
+        if length + len(numbered) + (1 if facts else 0) > 3000:
             continue
         length += len(numbered) + (1 if facts else 0)
         facts.append(fact)
         sources.update(chunk.split('#', 1)[0] for chunk in edge.get("sources", []))
+        if edge["type"] == "REPLACED_BY":
+            included_replacements.add((source, target))
     if not facts:
         return Answer("В базе знаний не найдено.", refused=True)
 
@@ -87,11 +90,23 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
         )},
         {"role": "user", "content": f"Факты:\n{numbered_facts}\n\nВопрос: {question}"},
     ])
+    text = response.content
+    refused = "в базе знаний не найдено" in text.lower()
+    # Модель может назвать старую деталь, даже когда в фактах есть её замена.
+    # Называем конечные узлы только тогда, когда у них нет продолжения в полном графе.
+    terminal_parts = {
+        graph.nodes[target]["name"]
+        for _, target in included_replacements
+        if not any(data.get("type") == "REPLACED_BY" for data in graph[target].values())
+    }
+    missing_parts = sorted(terminal_parts - set(find_codes(text)))
+    if not refused and missing_parts:
+        text += "\nПоследняя деталь цепочки замены: " + ", ".join(missing_parts) + "."
     return Answer(
-        response.content,
+        text,
         sources=sorted(sources),
         facts=facts,
-        refused="в базе знаний не найдено" in response.content.lower(),
+        refused=refused,
     )
 
 
